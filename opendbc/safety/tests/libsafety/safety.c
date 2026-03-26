@@ -226,6 +226,14 @@ bool get_honda_fwd_brake(void){
   return safety.honda_fwd_brake;
 }
 
+void set_chrysler_cusw_torque_last(int t){
+  chrysler_cusw_torque_last = t;
+}
+
+int get_chrysler_cusw_torque_last(void){
+  return chrysler_cusw_torque_last;
+}
+
 void init_tests(void){
   SAFETY_SET(safety_mode_cnt, 2U);  // avoid ignoring relay_malfunction logic
   safety_alternative_experience(0);
