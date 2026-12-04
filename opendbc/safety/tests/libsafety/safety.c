@@ -227,11 +227,11 @@ bool get_honda_fwd_brake(void){
 }
 
 void set_chrysler_cusw_torque_last(int t){
-  chrysler_cusw_torque_last = t;
+  SAFETY_SET(chrysler_cusw_torque_last, t);
 }
 
 int get_chrysler_cusw_torque_last(void){
-  return chrysler_cusw_torque_last;
+  return safety.chrysler_cusw_torque_last;
 }
 
 void init_tests(void){
