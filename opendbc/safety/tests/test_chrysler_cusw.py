@@ -71,6 +71,28 @@ class TestChryslerCuswSafety(common.CarSafetyTest, common.MotorTorqueSteeringSaf
     self._set_prev_torque(t)
     self.safety.set_chrysler_cusw_torque_last(t)
 
+  def test_reengage_mid_ramp_rate_limited(self):
+    """Re-engaging while ramp-down is in progress must resume rate checks from the ramp position,
+    not from zero and not unconditionally."""
+    self.safety.set_controls_allowed(True)
+    self._set_prev_torque_with_ramp(100)
+    self.assertTrue(self._tx(self._torque_cmd_msg(100)))
+    self.safety.set_controls_allowed(False)
+
+    # ramp down 100 -> 48
+    torque = 100
+    for _ in range(13):
+      torque = max(torque - self.MAX_RATE_DOWN, 0)
+      self.assertTrue(self._tx(self._torque_cmd_msg(torque, steer_req=1)), f"ramp failed at {torque}")
+    self.assertEqual(torque, 48)
+
+    self.safety.set_controls_allowed(True)
+    # +4 from the ramp position is allowed. If ramp state had reset to zero, this frame would
+    # fail the rate-up check, so acceptance proves the state stayed synced.
+    self.assertTrue(self._tx(self._torque_cmd_msg(52, steer_req=1)))
+    # one unit over MAX_RATE_UP from 52 is still blocked: re-engage is not a rate-limit bypass
+    self.assertFalse(self._tx(self._torque_cmd_msg(57, steer_req=1)))
+
   def test_ramp_down_positive_torque(self):
     """After controls disallowed, positive torque must ramp to zero at MAX_RATE_DOWN"""
     # Build up torque while controls allowed
