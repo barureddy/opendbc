@@ -328,6 +328,7 @@ typedef struct {
 
   // CUSW: last accepted LKAS torque, drives ramp-down to zero on disengage
   int chrysler_cusw_torque_last;
+  int chrysler_cusw_ramp_frames;
 
   uint8_t hyundai_last_button_interaction;  // button messages since the user pressed an enable button
 

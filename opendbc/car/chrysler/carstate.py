@@ -14,15 +14,42 @@ class CarState(CarStateBase):
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
 
     self.auto_high_beam = 0
-    self.button_counter = 0
+    self.button_counter = -1
+    self.cruise_buttons_rx = False
     self.lkas_car_model = -1
+    self.low_speed_alert = True
 
     if CP.carFingerprint in RAM_CARS:
       self.shifter_values = can_define.dv["Transmission_Status"]["Gear_State"]
     else:
       self.shifter_values = can_define.dv["GEAR"]["PRNDL"]
 
-    self.distance_button = 0
+    self.prev_cruise_buttons = dict.fromkeys(
+      ("ACC_Accel", "ACC_Decel", "ACC_Resume", "ACC_Cancel", "ACC_Distance_Inc", "ACC_Distance_Dec"), 0
+    )
+    self.cruise_button_pressed = False
+    self.acc_follow_bars = 0
+    self.acc_lead_detected = False
+    self.acc_lead_distance = 0.0
+
+  def _create_cruise_button_events(self, cp) -> list[structs.CarState.ButtonEvent]:
+    button_events = []
+    button_map = {
+      "ACC_Accel": ButtonType.accelCruise,
+      "ACC_Decel": ButtonType.decelCruise,
+      "ACC_Resume": ButtonType.resumeCruise,
+      "ACC_Cancel": ButtonType.cancel,
+      "ACC_Distance_Inc": ButtonType.gapAdjustCruise,
+      "ACC_Distance_Dec": ButtonType.gapAdjustCruise,
+    }
+    for sig, btn_type in button_map.items():
+      cur = int(cp.vl["CRUISE_BUTTONS"][sig])
+      prev = self.prev_cruise_buttons[sig]
+      if cur != prev:
+        button_events.extend(create_button_events(cur, prev, {1: btn_type}))
+      self.prev_cruise_buttons[sig] = cur
+    self.cruise_button_pressed = any(self.prev_cruise_buttons.values())
+    return button_events
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -32,9 +59,6 @@ class CarState(CarStateBase):
       return self.update_cusw(cp, cp_cam)
 
     ret = structs.CarState()
-
-    prev_distance_button = self.distance_button
-    self.distance_button = cp.vl["CRUISE_BUTTONS"]["ACC_Distance_Dec"]
 
     # lock info
     ret.doorOpen = any([cp.vl["BCM_1"]["DOOR_OPEN_FL"],
@@ -57,6 +81,7 @@ class CarState(CarStateBase):
       ret.vEgoRaw = (cp.vl["SPEED_1"]["SPEED_LEFT"] + cp.vl["SPEED_1"]["SPEED_RIGHT"]) / 2.
       ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(cp.vl["GEAR"]["PRNDL"], None))
     ret.vEgo, ret.aEgo = self.update_speed_kf(ret.vEgoRaw)
+    # TODO: find the dash speedometer signal for Pacifica/Grand Cherokee/Durango (vEgoCluster falls back to vEgo)
     ret.standstill = not ret.vEgoRaw > 0.001
 
     # button presses
@@ -77,9 +102,11 @@ class CarState(CarStateBase):
     ret.cruiseState.available = cp_cruise.vl["DAS_3"]["ACC_AVAILABLE"] == 1
     ret.cruiseState.enabled = cp_cruise.vl["DAS_3"]["ACC_ACTIVE"] == 1
     ret.cruiseState.speed = cp_cruise.vl["DAS_4"]["ACC_SET_SPEED_KPH"] * CV.KPH_TO_MS
+    ret.cruiseState.speedCluster = ret.cruiseState.speed
     ret.cruiseState.nonAdaptive = cp_cruise.vl["DAS_4"]["ACC_STATE"] in (1, 2)  # 1 NormalCCOn and 2 NormalCCSet
     ret.cruiseState.standstill = cp_cruise.vl["DAS_3"]["ACC_STANDSTILL"] == 1
     ret.accFaulted = cp_cruise.vl["DAS_3"]["ACC_FAULTED"] != 0
+    self.acc_follow_bars = int(cp_cruise.vl["DAS_4"]["ACC_DISTANCE_CONFIG_2"]) + 1
 
     if self.CP.carFingerprint in RAM_CARS:
       # Auto High Beam isn't Located in this message on chrysler or jeep currently located in 729 message
@@ -95,9 +122,11 @@ class CarState(CarStateBase):
       ret.rightBlindspot = cp.vl["BSM_1"]["RIGHT_STATUS"] == 1
 
     self.lkas_car_model = cp_cam.vl["DAS_6"]["CAR_MODEL"]
-    self.button_counter = cp.vl["CRUISE_BUTTONS"]["COUNTER"]
+    button_counter = int(cp.vl["CRUISE_BUTTONS"]["COUNTER"])
+    self.cruise_buttons_rx = (button_counter != self.button_counter)
+    self.button_counter = button_counter
 
-    ret.buttonEvents = create_button_events(self.distance_button, prev_distance_button, {1: ButtonType.gapAdjustCruise})
+    ret.buttonEvents = self._create_cruise_button_events(cp)
 
     return ret
 
@@ -117,7 +146,13 @@ class CarState(CarStateBase):
 
     ret.vEgoRaw = cp.vl["BRAKE_1"]["VEHICLE_SPEED"]
     ret.vEgo, ret.aEgo = self.update_speed_kf(ret.vEgoRaw)
+    ret.vEgoCluster = cp.vl["CLUSTER_1"]["SPEEDOMETER"]
     ret.standstill = not ret.vEgoRaw > 0.001
+    if ret.vEgo > self.CP.minSteerSpeed:
+      self.low_speed_alert = False
+    elif ret.vEgo < (self.CP.minSteerSpeed - 2.0):
+      self.low_speed_alert = True
+    ret.lowSpeedAlert = self.low_speed_alert
     self.parse_wheel_speeds(ret,
       cp.vl["WHEEL_SPEEDS_FRONT"]["WHEEL_SPEED_FL"],
       cp.vl["WHEEL_SPEEDS_REAR"]["WHEEL_SPEED_RR"],
@@ -131,9 +166,22 @@ class CarState(CarStateBase):
     ret.steeringAngleDeg = cp.vl["STEERING"]["STEER_ANGLE"]
     ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(cp.vl["GEAR"]["PRNDL"], None))
 
-    ret.cruiseState.speed = cp.vl["ACC_HUD"]["ACC_SET_SPEED_KMH"] * CV.KPH_TO_MS
+    acc_set_speed_mph = cp.vl["ACC_HUD"]["ACC_SET_SPEED_MPH"]
+    if acc_set_speed_mph > 0:
+      ret.cruiseState.speed = acc_set_speed_mph * CV.MPH_TO_MS
+    else:
+      ret.cruiseState.speed = cp.vl["ACC_HUD"]["ACC_SET_SPEED_KMH"] * CV.KPH_TO_MS
+    ret.cruiseState.speedCluster = ret.cruiseState.speed
     ret.cruiseState.available = bool(cp.vl["ACC_CONTROL"]["ACC_MAIN_ON"])
     ret.cruiseState.enabled = bool(cp.vl["ACC_CONTROL"]["ACC_ACTIVE"])
+    ret.cruiseState.standstill = ret.standstill and ret.cruiseState.enabled
+    ret.accFaulted = int(cp.vl["ACC_HUD"]["ACC_ICON"]) == 0x3A
+    # Directional stepping of DISTANCE_SETTING (0..3) verified on-car across 24 Auto Follow transitions
+    # (+1 on ACC_Distance_Inc, -1 on ACC_Distance_Dec); resets to 0 on ACC engage from standby.
+    self.acc_follow_bars = int(cp.vl["ACC_HUD"]["DISTANCE_SETTING"]) + 1
+    lead_dist = float(cp.vl["ACC_HUD"]["DISTANCE_TO_LEAD"])
+    self.acc_lead_detected = bool(cp.vl["ACC_HUD"]["LEAD_DETECTED"]) and 0.0 < lead_dist < 250.0
+    self.acc_lead_distance = lead_dist if self.acc_lead_detected else 0.0
 
     ret.steeringTorque = cp.vl["EPS_STATUS"]["TORQUE_DRIVER"]
     ret.steeringTorqueEps = cp.vl["EPS_STATUS"]["TORQUE_MOTOR"]
@@ -145,6 +193,10 @@ class CarState(CarStateBase):
       ret.rightBlindspot = bool(cp.vl["BSM_RIGHT"]["RIGHT_DETECTED"])
 
     self.lkas_car_model = cp_cam.vl["DAS_6"]["CAR_MODEL"]
+    button_counter = int(cp.vl["CRUISE_BUTTONS"]["COUNTER"])
+    self.cruise_buttons_rx = (button_counter != self.button_counter)
+    self.button_counter = button_counter
+    ret.buttonEvents = self._create_cruise_button_events(cp)
 
     return ret
 
