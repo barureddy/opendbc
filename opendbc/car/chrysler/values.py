@@ -69,7 +69,7 @@ class CAR(Platforms):
 
   # Jeep
   JEEP_CHEROKEE_5TH_GEN = ChryslerPlatformConfig(
-    [ChryslerCarDocs("Jeep Cherokee 2019-23")],
+    [ChryslerCarDocs("Jeep Cherokee 2014-23")],
     ChryslerCarSpecs(wheelbase=2.70, steerRatio=17.0, minSteerSpeed=18.5),
     {Bus.pt: 'chrysler_cusw'},
   )
@@ -115,7 +115,7 @@ class CarControllerParams:
       self.STEER_STEP = 1  # 100 Hz
       self.STEER_DELTA_UP = 4
       self.STEER_DELTA_DOWN = 4
-      self.STEER_MAX = 250  # TODO: Some CUSW will go to 261, some not quite, exact boundaries not yet determined
+      self.STEER_MAX = 270  # TODO: Testing higher CUSW max torque (was 260) to find hardware ceiling
     else:
       self.STEER_DELTA_UP = 3
       self.STEER_DELTA_DOWN = 3

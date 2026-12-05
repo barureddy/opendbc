@@ -14,12 +14,19 @@ class TestChryslerCuswSafety(common.CarSafetyTest, common.MotorTorqueSteeringSaf
 
   MAX_RATE_UP = 4
   MAX_RATE_DOWN = 4
-  MAX_TORQUE_LOOKUP = [0], [250]
+  MAX_TORQUE_LOOKUP = [0], [270]
   MAX_RT_DELTA = 150
   MAX_TORQUE_ERROR = 80
 
-  def _button_msg(self, cancel=False, resume=False):
-    values = {"ACC_Cancel": cancel, "ACC_Resume": resume}
+  def _button_msg(self, cancel=False, resume=False, accel=False, decel=False, dist_inc=False, dist_dec=False):
+    values = {
+      "ACC_Cancel": cancel,
+      "ACC_Resume": resume,
+      "ACC_Accel": accel,
+      "ACC_Decel": decel,
+      "ACC_Distance_Inc": dist_inc,
+      "ACC_Distance_Dec": dist_dec,
+    }
     return self.packer.make_can_msg_safety("CRUISE_BUTTONS", 0, values)
 
   def _pcm_status_msg(self, enable):
@@ -52,11 +59,19 @@ class TestChryslerCuswSafety(common.CarSafetyTest, common.MotorTorqueSteeringSaf
 
       self.assertFalse(self._tx(self._button_msg()))
 
-      # resume only while controls allowed
+      # resume, accel, decel, distance only while controls allowed
       self.assertEqual(controls_allowed, self._tx(self._button_msg(resume=True)))
+      self.assertEqual(controls_allowed, self._tx(self._button_msg(accel=True)))
+      self.assertEqual(controls_allowed, self._tx(self._button_msg(decel=True)))
+      self.assertEqual(controls_allowed, self._tx(self._button_msg(dist_inc=True)))
+      self.assertEqual(controls_allowed, self._tx(self._button_msg(dist_dec=True)))
 
       # can always cancel
       self.assertTrue(self._tx(self._button_msg(cancel=True)))
+
+      # only one button at a time
+      self.assertFalse(self._tx(self._button_msg(cancel=True, resume=True)))
+      self.assertFalse(self._tx(self._button_msg(accel=True, decel=True)))
 
   def test_rx_hook(self):
     for count in range(20):
@@ -203,6 +218,50 @@ class TestChryslerCuswSafety(common.CarSafetyTest, common.MotorTorqueSteeringSaf
     # Subsequent valid ramp-down steps from 50 toward 0 still succeed
     self.assertTrue(self._tx(self._torque_cmd_msg(46, steer_req=1)))
     self.assertTrue(self._tx(self._torque_cmd_msg(42, steer_req=1)))
+
+  def test_ramp_down_too_slow(self):
+    """Torque must drop by at least MAX_RATE_DOWN - 1 per frame (or reach 0 when <= MAX_RATE_DOWN - 1)."""
+    self.safety.set_controls_allowed(True)
+    self._set_prev_torque(50)
+    self.assertTrue(self._tx(self._torque_cmd_msg(50)))
+    self.safety.set_controls_allowed(False)
+
+    # Dropping by only 1 or 2 is rejected
+    self.assertFalse(self._tx(self._torque_cmd_msg(49, steer_req=1)))
+    self.assertFalse(self._tx(self._torque_cmd_msg(48, steer_req=1)))
+    # Dropping by 3 or 4 is accepted
+    self.assertTrue(self._tx(self._torque_cmd_msg(47, steer_req=1)))
+    self.assertTrue(self._tx(self._torque_cmd_msg(43, steer_req=1)))
+
+    # Negative direction mirrors: -50 -> -49 rejected, -47 accepted
+    self.safety.set_controls_allowed(True)
+    self._set_prev_torque(-50)
+    self.assertTrue(self._tx(self._torque_cmd_msg(-50)))
+    self.safety.set_controls_allowed(False)
+    self.assertFalse(self._tx(self._torque_cmd_msg(-49, steer_req=1)))
+    self.assertTrue(self._tx(self._torque_cmd_msg(-47, steer_req=1)))
+
+    # When remaining torque <= MAX_RATE_DOWN - 1, next frame must be 0
+    self.safety.set_controls_allowed(True)
+    self._set_prev_torque(2)
+    self.assertTrue(self._tx(self._torque_cmd_msg(2)))
+    self.safety.set_controls_allowed(False)
+    self.assertFalse(self._tx(self._torque_cmd_msg(1, steer_req=1)))
+    self.assertTrue(self._tx(self._torque_cmd_msg(0, steer_req=0)))
+
+  def test_ramp_down_max_duration_cap(self):
+    """After CHRYSLER_CUSW_MAX_RAMP_FRAMES (75) disallowed frames, ramp state clears to 0."""
+    self.safety.set_controls_allowed(True)
+    self._set_prev_torque(50)
+    self.assertTrue(self._tx(self._torque_cmd_msg(50)))
+    self.safety.set_controls_allowed(False)
+
+    for _ in range(75):
+      self.assertFalse(self._tx(self._torque_cmd_msg(50, steer_req=1)))
+
+    # 76th frame exceeds cap: ramp state resets, rejecting non-zero ramp frames and allowing 0
+    self.assertFalse(self._tx(self._torque_cmd_msg(46, steer_req=1)))
+    self.assertTrue(self._tx(self._torque_cmd_msg(0, steer_req=0)))
 
 
 if __name__ == "__main__":

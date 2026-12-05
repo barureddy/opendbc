@@ -3,12 +3,15 @@
 
 #include "opendbc/safety/modes/chrysler_common.h"
 
+static const int CHRYSLER_CUSW_MAX_RAMP_FRAMES = 75;
+
 static safety_config chrysler_cusw_init(uint16_t param) {
   SAFETY_UNUSED(param);
   // Tracks the last accepted torque for ramp-down on disengage.
-  // When controls are disallowed, CUSW must ramp torque to zero at max_rate_down
+  // When controls are disallowed, CUSW must ramp torque to zero at 3..4 units/frame
   // before clearing the LKAS active bit, to avoid EPS faults.
   safety.chrysler_cusw_torque_last = 0;
+  safety.chrysler_cusw_ramp_frames = 0;
 
   static const CanMsg CHRYSLER_CUSW_TX_MSGS[] = {
     {0x1F6U, 0, 4, .check_relay = true},
@@ -58,7 +61,7 @@ static void chrysler_cusw_rx_hook(const CANPacket_t *msg) {
 
 static bool chrysler_cusw_tx_hook(const CANPacket_t *msg) {
   static const TorqueSteeringLimits CHRYSLER_CUSW_STEERING_LIMITS = {
-    .max_torque = 250,  // TODO: Find the actual cap, think we're faulting before 261
+    .max_torque = 270,  // TODO: Testing higher CUSW max torque (was 260) to find hardware ceiling
     .max_rt_delta = 150,
     .max_rate_up = 4,
     .max_rate_down = 4,
@@ -76,6 +79,7 @@ static bool chrysler_cusw_tx_hook(const CANPacket_t *msg) {
     const bool steer_req = GET_BIT(msg, 12U);
 
     if (safety.controls_allowed) {
+      safety.chrysler_cusw_ramp_frames = 0;
       // Normal operation: use standard torque checks
       if (steer_torque_cmd_checks(desired_torque, steer_req, CHRYSLER_CUSW_STEERING_LIMITS)) {
         tx = false;
@@ -84,34 +88,51 @@ static bool chrysler_cusw_tx_hook(const CANPacket_t *msg) {
         safety.chrysler_cusw_torque_last = desired_torque;
       }
     } else if (safety.chrysler_cusw_torque_last != 0) {
-      // Ramp-down: torque must move toward zero at max_rate_down per frame
-      bool violation = false;
-      const int max_delta = CHRYSLER_CUSW_STEERING_LIMITS.max_rate_down;
-
-      if (safety.chrysler_cusw_torque_last > 0) {
-        violation |= (desired_torque >= safety.chrysler_cusw_torque_last);  // must decrease
-        violation |= (desired_torque < (safety.chrysler_cusw_torque_last - max_delta));
-        violation |= (desired_torque < 0);
+      safety.chrysler_cusw_ramp_frames++;
+      if (safety.chrysler_cusw_ramp_frames > CHRYSLER_CUSW_MAX_RAMP_FRAMES) {
+        // Hard cutoff: never allow prolonged torque after controls are disallowed
+        safety.chrysler_cusw_torque_last = 0;
+        safety.desired_torque_last = 0;
+        safety.rt_torque_last = 0;
+        safety.chrysler_cusw_ramp_frames = 0;
+        tx = (desired_torque == 0);
       } else {
-        violation |= (desired_torque <= safety.chrysler_cusw_torque_last);  // must increase toward zero
-        violation |= (desired_torque > (safety.chrysler_cusw_torque_last + max_delta));
-        violation |= (desired_torque > 0);
-      }
+        // Ramp-down: torque must move toward zero by at least (max_rate_down - 1) and at most max_rate_down per frame
+        bool violation = false;
+        const int max_delta = CHRYSLER_CUSW_STEERING_LIMITS.max_rate_down;
+        const int min_delta = max_delta - 1;
 
-      // LKAS active bit must be set while commanding non-zero torque
-      violation |= (desired_torque != 0) && !steer_req;
+        if (safety.chrysler_cusw_torque_last > 0) {
+          const int max_allowed = (safety.chrysler_cusw_torque_last > min_delta) ? (safety.chrysler_cusw_torque_last - min_delta) : 0;
+          violation |= (desired_torque > max_allowed);
+          violation |= (desired_torque < (safety.chrysler_cusw_torque_last - max_delta));
+          violation |= (desired_torque < 0);
+        } else {
+          const int min_allowed = (safety.chrysler_cusw_torque_last < -min_delta) ? (safety.chrysler_cusw_torque_last + min_delta) : 0;
+          violation |= (desired_torque < min_allowed);
+          violation |= (desired_torque > (safety.chrysler_cusw_torque_last + max_delta));
+          violation |= (desired_torque > 0);
+        }
 
-      // Keep global state synced with ramp-down so re-engage (including mid-ramp) is clean
-      // and a 1-frame pipeline delay on disengage only drops that frame instead of blocking the whole ramp-down
-      if (violation) {
-        tx = false;
-      } else {
-        safety.chrysler_cusw_torque_last = desired_torque;
-        safety.desired_torque_last = desired_torque;
-        safety.rt_torque_last = desired_torque;
+        // LKAS active bit must be set while commanding non-zero torque
+        violation |= (desired_torque != 0) && !steer_req;
+
+        // Keep global state synced with ramp-down so re-engage (including mid-ramp) is clean
+        // and a 1-frame pipeline delay on disengage only drops that frame instead of blocking the whole ramp-down
+        if (violation) {
+          tx = false;
+        } else {
+          safety.chrysler_cusw_torque_last = desired_torque;
+          safety.desired_torque_last = desired_torque;
+          safety.rt_torque_last = desired_torque;
+          if (desired_torque == 0) {
+            safety.chrysler_cusw_ramp_frames = 0;
+          }
+        }
       }
     } else {
       // Ramp-down complete or never started: torque must be zero
+      safety.chrysler_cusw_ramp_frames = 0;
       if (desired_torque != 0) {
         tx = false;
       }
@@ -119,11 +140,15 @@ static bool chrysler_cusw_tx_hook(const CANPacket_t *msg) {
   }
 
   if (msg->addr == 0x2FAU) {
-    // Signal: CRUISE_BUTTONS.ACC_Cancel
-    // Signal: CRUISE_BUTTONS.ACC_Resume
-    const bool is_cancel = GET_BIT(msg, 0U);
-    const bool is_resume = GET_BIT(msg, 4U);
-    const bool allowed = is_cancel || (is_resume && safety.controls_allowed);
+    // Signal: CRUISE_BUTTONS (only one button press allowed at a time)
+    const uint16_t btn_bits = ((uint16_t)(msg->data[1] & 0x0FU) << 8) | msg->data[0];
+    const bool is_cancel = (btn_bits == 0x0001U);
+    const bool is_dist_dec = (btn_bits == 0x0002U);
+    const bool is_accel = (btn_bits == 0x0004U);
+    const bool is_decel = (btn_bits == 0x0008U);
+    const bool is_resume = (btn_bits == 0x0010U);
+    const bool is_dist_inc = (btn_bits == 0x0100U);
+    const bool allowed = is_cancel || ((is_resume || is_accel || is_decel || is_dist_inc || is_dist_dec) && safety.controls_allowed);
     if (!allowed) {
       tx = false;
     }
