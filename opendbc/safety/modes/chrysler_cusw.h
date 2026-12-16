@@ -3,7 +3,7 @@
 
 #include "opendbc/safety/modes/chrysler_common.h"
 
-static const int CHRYSLER_CUSW_MAX_RAMP_FRAMES = 75;
+static const int CHRYSLER_CUSW_MAX_RAMP_FRAMES = 90;
 
 static safety_config chrysler_cusw_init(uint16_t param) {
   SAFETY_UNUSED(param);

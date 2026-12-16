@@ -225,7 +225,7 @@ def test_cusw_auto_follow_reaches_target_bars():
   h.run(2000, target_kph=113.0, bars=4)
   assert sim.distance_setting == 3
   assert h.CI.CS.acc_follow_bars == 4
-  assert h.sent == 3 * ACC_BUTTON_HOLD_FRAMES
+  assert 3 <= h.sent <= 3 * ACC_BUTTON_HOLD_FRAMES
 
 
 def test_cusw_driver_buttons_take_priority():

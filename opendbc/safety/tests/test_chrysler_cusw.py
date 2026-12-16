@@ -250,16 +250,16 @@ class TestChryslerCuswSafety(common.CarSafetyTest, common.MotorTorqueSteeringSaf
     self.assertTrue(self._tx(self._torque_cmd_msg(0, steer_req=0)))
 
   def test_ramp_down_max_duration_cap(self):
-    """After CHRYSLER_CUSW_MAX_RAMP_FRAMES (75) disallowed frames, ramp state clears to 0."""
+    """After CHRYSLER_CUSW_MAX_RAMP_FRAMES (90) disallowed frames, ramp state clears to 0."""
     self.safety.set_controls_allowed(True)
     self._set_prev_torque(50)
     self.assertTrue(self._tx(self._torque_cmd_msg(50)))
     self.safety.set_controls_allowed(False)
 
-    for _ in range(75):
+    for _ in range(90):
       self.assertFalse(self._tx(self._torque_cmd_msg(50, steer_req=1)))
 
-    # 76th frame exceeds cap: ramp state resets, rejecting non-zero ramp frames and allowing 0
+    # 91st frame exceeds cap: ramp state resets, rejecting non-zero ramp frames and allowing 0
     self.assertFalse(self._tx(self._torque_cmd_msg(46, steer_req=1)))
     self.assertTrue(self._tx(self._torque_cmd_msg(0, steer_req=0)))
 

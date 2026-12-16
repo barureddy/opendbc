@@ -430,6 +430,60 @@ class TestJvePilotCarController:
     assert bytes(dat_alert) == bytes.fromhex("04680400")
     assert bytes(dat_off) == bytes.fromhex("00000000")
 
+  def test_stale_opposite_hud_within_2_frames_does_not_inhibit(self):
+    CC, CS = make_cc(target_kph=72.0), make_cs(set_speed_kph=113.0)
+    self._step(CC, CS, ACC_BUTTON_STEP)
+    first = self._step(CC, CS, 1)
+    assert len(first) == 1 and (first[0][1][0] & 0x08)
+    # Stale ACC_HUD update within 2 frames of press start re-baselines ref instead of false opposite inhibit
+    CS.out.cruiseState.speed = 114.0 * CV.KPH_TO_MS
+    rest = self._step(CC, CS, ACC_BUTTON_HOLD_FRAMES - 1)
+    assert not self.cc.jve_inhibited["speed"]
+    assert self.cc.jve_pending is not None and self.cc.jve_pending[1] == pytest.approx(114.0 * CV.KPH_TO_MS)
+    assert len(rest) == ACC_BUTTON_HOLD_FRAMES - 1
+
+  def test_outlier_multi_step_delta_does_not_widen_step_size(self):
+    CC, CS = make_cc(target_kph=120.0, set_speed_kph=120.0), make_cs(set_speed_kph=50.0 * CV.MPH_TO_KPH)
+    self._step(CC, CS, ACC_BUTTON_STEP + 1)
+    # 2 mph outlier jump (0.894 m/s > 0.57 m/s) must not ratchet jve_set_speed_step to 2 km/h
+    CS.out.cruiseState.speed = 52.0 * CV.MPH_TO_KPH * CV.KPH_TO_MS
+    self._step(CC, CS, 1)
+    assert self.cc.jve_set_speed_step is None
+    # Next normal 1 mph delta (0.447 m/s) sets step size accurately
+    self._step(CC, CS, ACC_BUTTON_STEP + 1)
+    CS.out.cruiseState.speed = 53.0 * CV.MPH_TO_KPH * CV.KPH_TO_MS
+    self._step(CC, CS, 1)
+    assert self.cc.jve_set_speed_step == pytest.approx(CV.MPH_TO_MS, abs=1e-3)
+
+  def test_immediate_1mph_reversal_not_blocked_by_rev_margin(self):
+    CC, CS = make_cc(target_kph=58.0 * CV.MPH_TO_KPH, set_speed_kph=65.0 * CV.MPH_TO_KPH), make_cs(set_speed_kph=60.0 * CV.MPH_TO_KPH)
+    down = self._step(CC, CS, ACC_BUTTON_STEP + ACC_BUTTON_HOLD_FRAMES)
+    assert len(down) == ACC_BUTTON_HOLD_FRAMES and all(f[0] & 0x08 for _, f in down)
+    CS.out.cruiseState.speed = 59.0 * CV.MPH_TO_KPH * CV.KPH_TO_MS
+    self._step(CC, CS, 1)
+    # Reverse by +1 mph within 1.5 s (frame delta < 150) -> rev_margin (0.12) must not block 1 mph (0.447 m/s)
+    CC.actuators.speed = 60.0 * CV.MPH_TO_KPH * CV.KPH_TO_MS
+    up = self._step(CC, CS, ACC_BUTTON_STEP + ACC_BUTTON_HOLD_FRAMES)
+    assert len(up) == ACC_BUTTON_HOLD_FRAMES and all(f[0] & 0x04 for _, f in up)
+
+  def test_speed_ceiling_threshold_and_auto_unlatch(self):
+    # At 75 mph (~121 km/h < LEARN_CEILING_ABOVE=135 km/h), 3 unconfirmed ACCELs must timeout-inhibit rather than latch a false ceiling
+    CC, CS = make_cc(target_kph=140.0, set_speed_kph=140.0), make_cs(set_speed_kph=121.0)
+    self._step(CC, CS, (ACC_FEEDBACK_TIMEOUT + 1) * ACC_FLOOR_UNCONFIRMED + ACC_BUTTON_STEP)
+    assert self.cc.jve_speed_ceiling is None
+    assert self.cc.jve_inhibited["speed"]
+
+    # Fresh engagement at 138 km/h (> LEARN_CEILING_ABOVE) learns ceiling without inhibiting, then unlatches when target drops
+    self.setup_method()
+    CC, CS = make_cc(target_kph=145.0, set_speed_kph=145.0), make_cs(set_speed_kph=138.0)
+    self._step(CC, CS, (ACC_FEEDBACK_TIMEOUT + 1) * ACC_FLOOR_UNCONFIRMED + ACC_BUTTON_STEP)
+    assert self.cc.jve_speed_ceiling == pytest.approx(138.0 * CV.KPH_TO_MS)
+    assert not self.cc.jve_inhibited["speed"]
+    CC.actuators.speed = 130.0 * CV.KPH_TO_MS
+    down = self._step(CC, CS, ACC_BUTTON_STEP + ACC_BUTTON_HOLD_FRAMES)
+    assert self.cc.jve_speed_ceiling is None
+    assert len(down) == ACC_BUTTON_HOLD_FRAMES and all(f[0] & 0x08 for _, f in down)
+
 
 class TestJvePilotCarStateCusw:
   def test_parse(self):

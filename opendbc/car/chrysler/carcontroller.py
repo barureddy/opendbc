@@ -8,7 +8,7 @@ from opendbc.car.chrysler.values import CUSW_CARS, RAM_CARS, CarControllerParams
 from opendbc.car.interfaces import CarControllerBase
 
 # jvePilot hybrid ACC button control parameters
-ACC_BUTTON_HOLD_FRAMES = 7    # 7 SCCM-synced Tick-A pulses (~120-140 ms across 7 distinct 50 Hz SCCM counters)
+ACC_BUTTON_HOLD_FRAMES = 9    # 9 SCCM-synced Tick-A pulses (~180 ms across SCCM counters; released early on HUD feedback)
 ACC_RESUME_HOLD_FRAMES = 9    # 9 SCCM-synced Tick-A pulses (~180 ms hold burst for standstill auto-resume)
 ACC_BUTTON_STEP = 18          # 180 ms release cooldown after confirmation or last pulse before starting next press
 ACC_FEEDBACK_TIMEOUT = 51     # 510 ms (odd) for a press to show up in the stock ACC set speed / distance before it counts as unconfirmed
@@ -16,7 +16,7 @@ ACC_MAX_UNCONFIRMED = 3       # consecutive unconfirmed presses before that butt
 ACC_FLOOR_UNCONFIRMED = 3     # consecutive unconfirmed decel/accel presses before learning a trim's min/max set speed
 ACC_INHIBIT_BACKOFF = 65      # 0.65 s cooldown before retrying a timeout-inhibited speed direction once buttons are confirmed working
 ACC_GAS_RELEASE_COOLDOWN = 65 # 0.65 s settle window after releasing the gas pedal while DASM finishes post-override sync
-ACC_MAX_BACKOFF_RETRIES = 3   # max consecutive backoff retries without any confirmation before staying fail-closed until next engagement
+ACC_MAX_BACKOFF_RETRIES = 6   # max consecutive backoff retries once buttons are confirmed working before staying fail-closed until next engagement
 # Set-speed change per press. Starts at 1 mph and is learned from CAN feedback (1 km/h on metric cars; 1 mph shows up
 # as 1-2 km/h on the integer km/h ACC_HUD signal). Pressing only when the error exceeds half a step plus a margin
 # moves to the closest reachable set speed and can never oscillate.
@@ -26,7 +26,7 @@ MIN_ACC_SET_SPEED = 32.0 * CV.KPH_TO_MS  # ~20 mph / 32 km/h FCA minimum selecta
 # An unanswered press near these set speeds is treated as the car's real min/max ACC set speed (learned per
 # engagement) instead of a fault, since some CUSW trims have a higher minimum set speed (e.g. ~43 mph / 69 km/h)
 LEARN_FLOOR_BELOW = 75.0 * CV.KPH_TO_MS
-LEARN_CEILING_ABOVE = 120.0 * CV.KPH_TO_MS
+LEARN_CEILING_ABOVE = 135.0 * CV.KPH_TO_MS
 
 
 class CarController(CarControllerBase):
@@ -67,6 +67,8 @@ class CarController(CarControllerBase):
     self.jve_speed_ceiling = None  # learned stock ACC max set speed (m/s) for this engagement
     self.jve_floor_target = None
     self.jve_floor_vego = None
+    self.jve_ceiling_target = None
+    self.jve_ceiling_vego = None
     self.jve_last_speed_dir = 0
     self.jve_last_speed_frame = -1000
 
@@ -99,6 +101,10 @@ class CarController(CarControllerBase):
       changed = delta != 0
 
     if changed:
+      # Delayed ACC_HUD update from before our new press took effect: re-baseline instead of false opposite inhibit
+      if kind == "speed" and delta * direction < 0 and (self.frame - frame) <= 2:
+        self.jve_pending = (kind, cs_out.cruiseState.speed, direction, frame)
+        return
       self.jve_pending = None
       self.jve_hold_button = None
       self.jve_hold_frames = 0
@@ -107,7 +113,9 @@ class CarController(CarControllerBase):
         self.jve_backoff_retries[kind] = 0
         if kind == "speed":
           self.jve_speed_confirmed_ever = True
-          self.jve_set_speed_step = min(max(self.jve_set_speed_step or 0.0, abs(delta)), 2.0 * CV.KPH_TO_MS)
+          # Ignore outlier multi-step jumps (e.g. 2 mph = 0.89 m/s) so deadband stays anchored to 1 press
+          if 0.25 <= abs(delta) <= 0.57:
+            self.jve_set_speed_step = min(max(self.jve_set_speed_step or 0.0, abs(delta)), 2.0 * CV.KPH_TO_MS)
       else:
         inhibit_dir = direction if (kind == "speed" and self.jve_speed_confirmed_ever) else 0
         self._jve_inhibit(kind, f"stock ACC moved opposite to the press (delta={delta})", direction=inhibit_dir)
@@ -125,6 +133,8 @@ class CarController(CarControllerBase):
           return
         elif direction > 0 and ref > LEARN_CEILING_ABOVE and self.jve_unconfirmed[kind] + 1 >= ACC_FLOOR_UNCONFIRMED:
           self.jve_speed_ceiling = ref
+          self.jve_ceiling_target = self.jve_last_v_target
+          self.jve_ceiling_vego = cs_out.vEgo
           self.jve_unconfirmed[kind] = 0
           return
       self.jve_unconfirmed[kind] += 1
@@ -148,11 +158,20 @@ class CarController(CarControllerBase):
       self.jve_floor_target = None
       self.jve_floor_vego = None
 
+    if self.jve_speed_ceiling is not None and (
+        abs(v_acc - self.jve_speed_ceiling) > 0.1 or
+        v_target <= self.jve_speed_ceiling + 0.1 or
+        (self.jve_ceiling_target is not None and abs(v_target - self.jve_ceiling_target) >= 2.0 * DEFAULT_SET_SPEED_STEP) or
+        (self.jve_ceiling_vego is not None and cs_out.vEgo > self.jve_ceiling_vego + 1.0)):
+      self.jve_speed_ceiling = None
+      self.jve_ceiling_target = None
+      self.jve_ceiling_vego = None
+
     at_ceiling = self.jve_speed_ceiling is not None and v_acc >= self.jve_speed_ceiling - 0.1
     at_floor = v_acc <= MIN_ACC_SET_SPEED + 0.1 or (self.jve_speed_floor is not None and v_acc <= self.jve_speed_floor + 0.1)
     threshold = (self.jve_set_speed_step or DEFAULT_SET_SPEED_STEP) / 2 + SET_SPEED_MARGIN
     # Require extra margin when reversing direction within 1.5 s to avoid +1/-1 hunting across integer HUD rounding
-    rev_margin = 0.20 if (self.frame - self.jve_last_speed_frame) < 150 else 0.0
+    rev_margin = 0.12 if (self.frame - self.jve_last_speed_frame) < 150 else 0.0
     speed_dir = 0
     if v_target > v_acc + threshold + (rev_margin if self.jve_last_speed_dir < 0 else 0.0) and not at_ceiling:
       speed_dir = 1
