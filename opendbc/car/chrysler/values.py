@@ -70,7 +70,8 @@ class CAR(Platforms):
   # Jeep
   JEEP_CHEROKEE_5TH_GEN = ChryslerPlatformConfig(
     [ChryslerCarDocs("Jeep Cherokee 2014-23")],
-    # Factory LDW+ floor is 60 km/h (16.7 m/s); 18.5 m/s adds margin above EPS cutoff
+    # Factory mechanical ratio: 15.15:1 (4x2/4x4, 2.56 turns) / 15.36:1 (Trailhawk, 2.67 turns), wheelbase 106.3 in (2.70 m);
+    # effective steerRatio converges to ~17.14 on-car. Factory LDW+ floor is 60 km/h (16.7 m/s); 18.5 m/s adds margin above EPS cutoff.
     ChryslerCarSpecs(wheelbase=2.70, steerRatio=17.0, minSteerSpeed=18.5),
     {Bus.pt: 'chrysler_cusw'},
   )
