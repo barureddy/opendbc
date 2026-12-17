@@ -90,7 +90,7 @@ BO_ 520 EPS_STATUS_2: 7 XXX
 
 BO_ 494 STEERING: 6 XXX
  SG_ STEER_ANGLE : 5|14@0+ (0.1,-720) [0|1] "deg" XXX
- SG_ STEERING_RATE : 19|12@0+ (1,-2000) [0|1] "" XXX
+ SG_ STEERING_RATE : 19|12@0+ (1,-2000) [-2000|2095] "deg/s" XXX
  SG_ COUNTER : 35|4@0+ (1,0) [0|15] "" XXX
  SG_ CHECKSUM : 47|8@0+ (1,0) [0|255] "" XXX
 
@@ -422,6 +422,16 @@ CM_ SG_ 498 ACC_STATUS_1 "0x00 = acc off, 0x03 = acc on, green, 0x02 acc on, whi
 CM_ SG_ 1006 ACC_STATE "0 = ACC off, 6 = ACC active (white), 8 = ACC engaged (green)";
 CM_ SG_ 502 LKAS_STATE "2 = active (green), 1 = error";
 CM_ SG_ 1006 ACC_SET_SPEED_KMH "Minimum selectable ACC set speed is 32 km/h (20 mph) on 2019 Jeep Cherokee";
+CM_ BO_ 492 "EPS status on CAN-C (KL FSM p.2301-2302: also reports DST torque overlay and EPS temp-deactivation status; exceeding LKAS limits sets EPS DTC U148D-85 range, U148D-27 rate, U148D-2A stuck, U148D-00 implausible)";
+CM_ BO_ 494 "EPS steering wheel angle (deg) and angular rate (deg/s) on CAN-C (KL FSM p.2301)";
+CM_ BO_ 502 "FFC LKAS Torque Overlay Interface command on CAN-C (FFC pins 2/3; factory LDW+ active 60-160 km/h, KL FSM p.2300 & Fig. 25 p.10332)";
+CM_ BO_ 520 "ORC (Occupant Restraint Controller / airbag IMU) 3-axis accel and yaw rate on CAN-C; kept named EPS_STATUS_2 for compatibility (KL FSM p.2303: IMU from ORC, offsets from ABS/BSM)";
+CM_ BO_ 524 "PAM auto-park steering command on CAN-C; factory PPPA active only <11 km/h / 7 mph (KL FSM p.2308)";
+CM_ BO_ 762 "SCM cruise switch status on CAN-C, bridged from steering-wheel cruise pod LIN bus (KL FSM Figs. 24-25 p.10330-10332)";
+CM_ BO_ 1006 "ACC radar HUD status on CAN-C (private FFC<->ACC fusion CAN bus is FFC pins 4/5 <-> ACC pins 5/6, KL FSM Fig. 25 p.10332)";
+CM_ BO_ 103596083 "Extended-ID BSM left (newer CUSW); on 2014-15 KL, LBSS/RBSS and DDM/PDM sit exclusively on CAN-IHS 125 kbps (OBD-II pins 3 & 11, KL FSM Figs. 18/20/61)";
+CM_ BO_ 103596084 "Extended-ID BSM right (newer CUSW); on 2014-15 KL, LBSS/RBSS and DDM/PDM sit exclusively on CAN-IHS 125 kbps (OBD-II pins 3 & 11, KL FSM Figs. 18/20/61)";
+CM_ SG_ 494 STEERING_RATE "Steering wheel angular velocity (deg/s), verified same sign and ~1.0x scale vs d(STEER_ANGLE)/dt on 2015 KL";
 CM_ SG_ 492 AUTO_PARK_FAULT_1 "1 when PAM 0x20C standby/control message is missing or Auto-Park faulted";
 CM_ SG_ 492 EPS_READY "EPS status nibble bits: 3 = normal/ready, 0 = faulted (missing PAM 0x20C)";
 CM_ SG_ 492 EPS_TORQUE_VALID "1 when EPS steering torque output is normal/valid";

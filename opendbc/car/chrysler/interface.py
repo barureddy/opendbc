@@ -82,6 +82,7 @@ class CarInterface(CarInterfaceBase):
       ret.minSteerSpeed = 17.5  # m/s 17 on the way up, 13 on the way down once engaged.
 
     ret.centerToFront = ret.wheelbase * 0.44
+    # On 2014-15 KL, LBSS/RBSS sit exclusively on CAN-IHS (125 kbps, OBD-II pins 3 & 11), so 0x62cc033 is absent on CAN-C.
     if (0x62cc033 if candidate in CUSW_CARS else 0x2d0) in fingerprint[0]:
       ret.flags |= ChryslerFlags.HAS_BSM.value
 

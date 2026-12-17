@@ -497,6 +497,7 @@ class TestJvePilotCarStateCusw:
       packer.make_can_msg("CLUSTER_1", 0, {"SPEEDOMETER": 31.5}),
       packer.make_can_msg("ACC_CONTROL", 0, {"ACC_MAIN_ON": 1, "ACC_ACTIVE": 1}),
       packer.make_can_msg("ACC_HUD", 0, {"ACC_SET_SPEED_KMH": 113, "DISTANCE_SETTING": 2, "LEAD_DETECTED": 1, "DISTANCE_TO_LEAD": 25}),
+      packer.make_can_msg("STEERING", 0, {"STEER_ANGLE": -12.5, "STEERING_RATE": 45}),
       packer.make_can_msg("CRUISE_BUTTONS", 0, {"ACC_Accel": 1, "COUNTER": 7}),
       packer.make_can_msg("BSM_LEFT", 0, {"LEFT_DETECTED": 1}),
       packer.make_can_msg("BSM_RIGHT", 0, {"RIGHT_DETECTED": 0}),
@@ -513,6 +514,8 @@ class TestJvePilotCarStateCusw:
     assert abs(out.vEgoCluster - 31.5) < 0.05
     assert out.cruiseState.enabled and abs(out.cruiseState.speed - 113 * CV.KPH_TO_MS) < 1e-3
     assert out.leftBlindspot and not out.rightBlindspot
+    assert abs(out.steeringAngleDeg - (-12.5)) < 0.2
+    assert out.steeringRateDeg == 45.0
     assert len(out.buttonEvents) == 1 and out.buttonEvents[0].type == structs.CarState.ButtonEvent.Type.accelCruise
 
     # ACC_HUD byte 2 bits [5:0] == 0x3A signals ACC/FCW fault; repeated button counter marks cruise_buttons_rx False

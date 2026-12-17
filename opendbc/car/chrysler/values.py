@@ -70,6 +70,7 @@ class CAR(Platforms):
   # Jeep
   JEEP_CHEROKEE_5TH_GEN = ChryslerPlatformConfig(
     [ChryslerCarDocs("Jeep Cherokee 2014-23")],
+    # Factory LDW+ floor is 60 km/h (16.7 m/s); 18.5 m/s adds margin above EPS cutoff
     ChryslerCarSpecs(wheelbase=2.70, steerRatio=17.0, minSteerSpeed=18.5),
     {Bus.pt: 'chrysler_cusw'},
   )
@@ -115,7 +116,7 @@ class CarControllerParams:
       self.STEER_STEP = 1  # 100 Hz
       self.STEER_DELTA_UP = 4
       self.STEER_DELTA_DOWN = 4
-      self.STEER_MAX = 270  # TODO: Testing higher CUSW max torque (was 260) to find hardware ceiling
+      self.STEER_MAX = 270  # TODO: Testing higher CUSW max torque (was 260); EPS DTCs U148D-85 (range) vs U148D-27 (rate) diagnose ceiling
     else:
       self.STEER_DELTA_UP = 3
       self.STEER_DELTA_DOWN = 3
