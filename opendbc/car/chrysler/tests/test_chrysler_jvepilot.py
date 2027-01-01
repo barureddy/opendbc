@@ -352,94 +352,6 @@ class TestJvePilotCarController:
     assert step_50hz(10) == []
     assert self.cc.jve_resume_hold_frames == 0
 
-  def test_adaptive_phase_flip_switches_to_tick_b_on_timeout(self):
-    CC, CS = make_cc(target_kph=72.0), make_cs(set_speed_kph=113.0)
-    tick = [0]
-
-    def step_50hz(n):
-      frames = []
-      for _ in range(n):
-        CS.cruise_buttons_rx = (tick[0] % 2 == 0)
-        if CS.cruise_buttons_rx:
-          CS.button_counter = (CS.button_counter + 1) % 16
-        _, sends = self.cc.update(CC.as_reader(), CS, 0)
-        for addr, dat, bus in sends:
-          if addr == CRUISE_BUTTONS_CUSW:
-            assert self.safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, bus, dat)), dat.hex()
-            frames.append((CS.cruise_buttons_rx, CS.button_counter, bytes(dat)))
-        tick[0] += 1
-      return frames
-
-    # First burst fires on Tick-A (cruise_buttons_rx=True, counter=+1)
-    assert self.cc.jve_tx_phase == 0
-    first = step_50hz(ACC_BUTTON_STEP + ACC_BUTTON_HOLD_FRAMES * 2)
-    assert len(first) == ACC_BUTTON_HOLD_FRAMES
-    assert all(rx and (dat[1] >> 4) == (ctr + 1) % 16 for rx, ctr, dat in first)
-
-    # Time out the Tick-A press -> flips to Tick-B (phase=1); second burst fires on Tick-B (+2)
-    after_timeout = step_50hz(ACC_FEEDBACK_TIMEOUT + ACC_BUTTON_HOLD_FRAMES * 2)
-    assert self.cc.jve_tx_phase == 1
-    assert len(after_timeout) == ACC_BUTTON_HOLD_FRAMES
-    assert all((not rx) and (dat[1] >> 4) == (ctr + 2) % 16 for rx, ctr, dat in after_timeout)
-
-    # Confirm the Tick-B press via HUD feedback -> stays locked on Tick-B for the next press
-    CS.out.cruiseState.speed = 112.0 * CV.KPH_TO_MS
-    third = step_50hz(ACC_BUTTON_HOLD_FRAMES * 2 + 2)
-    assert self.cc.jve_tx_phase == 1
-    assert len(third) == ACC_BUTTON_HOLD_FRAMES
-    assert all((not rx) and (dat[1] >> 4) == (ctr + 2) % 16 for rx, ctr, dat in third)
-
-    # Time out on Tick-B -> flips back to Tick-A (phase=0)
-    step_50hz(ACC_FEEDBACK_TIMEOUT)
-    assert self.cc.jve_tx_phase == 0
-
-  def test_standstill_resume_and_cancel_alternate_phase(self):
-    CC, CS = make_cc(target_kph=0.0), make_cs(set_speed_kph=50.0)
-    CS.out.cruiseState.standstill = True
-    tick = [0]
-
-    def step_50hz(n):
-      frames = []
-      for _ in range(n):
-        CS.cruise_buttons_rx = (tick[0] % 2 == 0)
-        if CS.cruise_buttons_rx:
-          CS.button_counter = (CS.button_counter + 1) % 16
-        _, sends = self.cc.update(CC.as_reader(), CS, 0)
-        for addr, dat, bus in sends:
-          if addr == CRUISE_BUTTONS_CUSW:
-            assert self.safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, bus, dat)), dat.hex()
-            frames.append((CS.cruise_buttons_rx, CS.button_counter, bytes(dat)))
-        tick[0] += 1
-      return frames
-
-    # Wait out initial 50 ms button lockout while learning Tick-B exists
-    assert step_50hz(6) == []
-    CC.cruiseControl.resume = True
-
-    # Burst 1: Tick-A (+1)
-    burst1 = step_50hz(ACC_RESUME_HOLD_FRAMES * 2)
-    assert len(burst1) == ACC_RESUME_HOLD_FRAMES
-    assert all(rx and (dat[1] >> 4) == (ctr + 1) % 16 and dat[0] == 0x10 for rx, ctr, dat in burst1)
-    assert self.cc.jve_resume_phase == 1
-
-    # Burst 2 after release cooldown: Tick-B (+2)
-    step_50hz(ACC_BUTTON_STEP - 2)
-    burst2 = step_50hz(ACC_RESUME_HOLD_FRAMES * 2 + 2)
-    assert len(burst2) == ACC_RESUME_HOLD_FRAMES
-    assert all((not rx) and (dat[1] >> 4) == (ctr + 2) % 16 and dat[0] == 0x10 for rx, ctr, dat in burst2)
-    assert self.cc.jve_resume_phase == 0
-
-    # ACC_Cancel fires promptly at >=50 ms intervals and alternates Tick-A (+1) / Tick-B (+2)
-    CC.cruiseControl.resume = False
-    CC.cruiseControl.cancel = True
-    cancels = step_50hz(20)
-    assert len(cancels) >= 3
-    assert all(dat[0] == 0x01 for _, _, dat in cancels)
-    for rx, ctr, dat in cancels:
-      expected_ctr = (ctr + (1 if rx else 2)) % 16
-      assert (dat[1] >> 4) == expected_ctr
-    assert any(rx for rx, _, _ in cancels) and any(not rx for rx, _, _ in cancels)
-
   def test_acc_hud_mph_signal_preferred_when_present(self):
     CP = cusw_cp()
     cs = CarState(CP)
@@ -488,7 +400,8 @@ class TestJvePilotCarController:
     CC.latActive = True
     CC.actuators.torque = 0.5
     # pass the 200-frame initial LKAS cooldown and build up torque
-    for _ in range(250):
+    for i in range(250):
+      self.safety.set_timer(i * 10000)
       self.safety.set_torque_meas(self.cc.apply_torque_last, self.cc.apply_torque_last)
       CS.out.steeringTorqueEps = float(self.cc.apply_torque_last)
       _, sends = self.cc.update(CC.as_reader(), CS, 0)

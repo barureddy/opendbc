@@ -12,7 +12,7 @@ ACC_BUTTON_HOLD_FRAMES = 9    # 9 SCCM-synced Tick-A pulses (~180 ms across SCCM
 ACC_RESUME_HOLD_FRAMES = 9    # 9 SCCM-synced Tick-A pulses (~180 ms hold burst for standstill auto-resume)
 ACC_BUTTON_STEP = 18          # 180 ms release cooldown after confirmation or last pulse before starting next press
 ACC_FEEDBACK_TIMEOUT = 51     # 510 ms (odd) for a press to show up in the stock ACC set speed / distance before it counts as unconfirmed
-ACC_MAX_UNCONFIRMED = 4       # consecutive unconfirmed presses before that button type is inhibited (allows Tick-A/Tick-B flips)
+ACC_MAX_UNCONFIRMED = 3       # consecutive unconfirmed presses before that button type is inhibited
 ACC_FLOOR_UNCONFIRMED = 3     # consecutive unconfirmed decel/accel presses before learning a trim's min/max set speed
 ACC_INHIBIT_BACKOFF = 65      # 0.65 s cooldown before retrying a timeout-inhibited speed direction once buttons are confirmed working
 ACC_GAS_RELEASE_COOLDOWN = 65 # 0.65 s settle window after releasing the gas pedal while DASM finishes post-override sync
@@ -44,10 +44,6 @@ class CarController(CarControllerBase):
     self.jve_set_speed_step = None  # learned stock ACC set-speed change per press (m/s), kept across engagements
     self.jve_speed_confirmed_ever = False
     self.jve_min_observed_set_speed = None
-    self.jve_seen_tick_b = False
-    self.jve_tx_phase = 0      # 0=Tick-A (cruise_buttons_rx, +1), 1=Tick-B (not cruise_buttons_rx, +2), kept across engagements
-    self.jve_resume_phase = 0
-    self.jve_cancel_phase = 0
     self._jve_reset()
 
     self.packer = CANPacker(dbc_names[Bus.pt])
@@ -127,8 +123,6 @@ class CarController(CarControllerBase):
       self.jve_pending = None
       self.jve_hold_button = None
       self.jve_hold_frames = 0
-      if self.jve_seen_tick_b:
-        self.jve_tx_phase ^= 1
       if kind == "speed":
         at_lowest_seen = (self.jve_min_observed_set_speed is None or ref <= self.jve_min_observed_set_speed + 0.1)
         if direction < 0 and ref < LEARN_FLOOR_BELOW and at_lowest_seen and self.jve_unconfirmed[kind] + 1 >= ACC_FLOOR_UNCONFIRMED:
@@ -218,19 +212,11 @@ class CarController(CarControllerBase):
         return "dist", dist_dir, ({"distance_inc": True} if dist_dir > 0 else {"distance_dec": True})
     return None
 
-  def _jve_phase_tx(self, phase, cruise_buttons_rx, button_counter):
-    """Returns (tx_tick_ok, counter) for Tick-A (0) or Tick-B (1)."""
-    if phase == 1 and self.jve_seen_tick_b:
-      return (not cruise_buttons_rx), button_counter + 2
-    return cruise_buttons_rx, button_counter + 1
-
   def update(self, CC, CS, now_nanos):
     can_sends = []
     cs_out = CS.out if hasattr(CS, "out") else CS
     driver_button_active = getattr(CS, "cruise_button_pressed", False) or len(cs_out.buttonEvents) > 0
     cruise_buttons_rx = getattr(CS, "cruise_buttons_rx", True)
-    if not cruise_buttons_rx:
-      self.jve_seen_tick_b = True
 
     lkas_active = CC.latActive and self.lkas_control_bit_prev and cs_out.cruiseState.enabled and not cs_out.brakePressed
 
@@ -241,34 +227,27 @@ class CarController(CarControllerBase):
                        not cs_out.accFaulted and cs_out.canValid and not driver_button_active)
     if not resume_guard_ok:
       self.jve_resume_hold_frames = 0
-      self.jve_resume_phase = 0
 
-    # ACC cancellation (always fires promptly; alternates +1/+2 counter offset with Tick-A/Tick-B)
+    # ACC cancellation
     if CC.cruiseControl.cancel:
       if (self.frame - self.last_button_frame) * DT_CTRL >= 0.05:
         self.last_button_frame = self.frame
-        cancel_counter = CS.button_counter + 1 if cruise_buttons_rx else CS.button_counter + 2
-        if self.jve_seen_tick_b:
-          self.jve_cancel_phase ^= 1
-        can_sends.append(chryslercan.create_cruise_buttons(self.packer, cancel_counter, das_bus, cancel=True))
+        can_sends.append(chryslercan.create_cruise_buttons(self.packer, CS.button_counter + 1, das_bus, cancel=True))
 
-    # ACC resume from standstill (0 mph stop-and-go), alternating Tick-A/Tick-B across consecutive bursts
+    # ACC resume from standstill (0 mph stop-and-go), guarded against pedal/fault/button conflicts, stale CAN, and Tick-B collisions
     elif resume_guard_ok:
-      res_tick_ok, res_counter = self._jve_phase_tx(self.jve_resume_phase, cruise_buttons_rx, CS.button_counter)
       if self.jve_resume_hold_frames > 0:
-        if res_tick_ok:
+        if cruise_buttons_rx:
           self.jve_resume_hold_frames -= 1
           self.last_button_frame = self.frame
           self.last_resume_frame = self.frame
-          can_sends.append(chryslercan.create_cruise_buttons(self.packer, res_counter, das_bus, resume=True))
-          if self.jve_resume_hold_frames == 0 and self.jve_seen_tick_b:
-            self.jve_resume_phase ^= 1
-      elif (res_tick_ok and (self.frame - self.last_button_frame) * DT_CTRL >= 0.05 and
+          can_sends.append(chryslercan.create_cruise_buttons(self.packer, CS.button_counter + 1, das_bus, resume=True))
+      elif (cruise_buttons_rx and (self.frame - self.last_button_frame) * DT_CTRL >= 0.05 and
             (self.frame - self.last_resume_frame) >= ACC_BUTTON_STEP):
         self.jve_resume_hold_frames = ACC_RESUME_HOLD_FRAMES - 1
         self.last_button_frame = self.frame
         self.last_resume_frame = self.frame
-        can_sends.append(chryslercan.create_cruise_buttons(self.packer, res_counter, das_bus, resume=True))
+        can_sends.append(chryslercan.create_cruise_buttons(self.packer, CS.button_counter + 1, das_bus, resume=True))
 
     if driver_button_active and not CC.cruiseControl.cancel:
       self.last_button_frame = self.frame
@@ -288,17 +267,16 @@ class CarController(CarControllerBase):
                   not cs_out.cruiseState.standstill and not cs_out.gasPressed and not cs_out.brakePressed and
                   (self.frame - self.last_gas_frame) >= ACC_GAS_RELEASE_COOLDOWN and
                   not cs_out.accFaulted and cs_out.canValid and not driver_button_active)
-      tx_tick_ok, tx_counter = self._jve_phase_tx(self.jve_tx_phase, cruise_buttons_rx, CS.button_counter)
       if not guard_ok:
         self.jve_pending = None
         self.jve_hold_button = None
         self.jve_hold_frames = 0
       elif self.jve_hold_frames > 0 and self.jve_hold_button is not None:
-        if tx_tick_ok:
+        if cruise_buttons_rx:
           self.jve_hold_frames -= 1
           self.last_button_frame = self.frame
-          can_sends.append(chryslercan.create_cruise_buttons(self.packer, tx_counter, das_bus, **self.jve_hold_button))
-      elif tx_tick_ok and self.jve_pending is None and (self.frame - self.last_button_frame) >= ACC_BUTTON_STEP:
+          can_sends.append(chryslercan.create_cruise_buttons(self.packer, CS.button_counter + 1, das_bus, **self.jve_hold_button))
+      elif cruise_buttons_rx and self.jve_pending is None and (self.frame - self.last_button_frame) >= ACC_BUTTON_STEP:
         selection = self._jve_select_button(CC, cs_out, CS)
         if selection is not None:
           kind, direction, button = selection
@@ -307,7 +285,7 @@ class CarController(CarControllerBase):
           self.jve_hold_button = button
           self.jve_hold_frames = ACC_BUTTON_HOLD_FRAMES - 1
           self.last_button_frame = self.frame
-          can_sends.append(chryslercan.create_cruise_buttons(self.packer, tx_counter, das_bus, **button))
+          can_sends.append(chryslercan.create_cruise_buttons(self.packer, CS.button_counter + 1, das_bus, **button))
 
     # HUD alerts
     if self.frame % 25 == 0:

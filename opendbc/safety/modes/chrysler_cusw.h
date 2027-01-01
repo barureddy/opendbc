@@ -61,7 +61,7 @@ static void chrysler_cusw_rx_hook(const CANPacket_t *msg) {
 
 static bool chrysler_cusw_tx_hook(const CANPacket_t *msg) {
   static const TorqueSteeringLimits CHRYSLER_CUSW_STEERING_LIMITS = {
-    .max_torque = 290,  // TODO: Testing higher CUSW max torque (was 270; 270 held 5.35s with 0 LKAS faults) to find hardware ceiling
+    .max_torque = 310,  // TODO: Testing higher CUSW max torque (was 290; 290 held >13.5s with 0 LKAS faults) to find hardware ceiling
     .max_rt_delta = 150,
     .max_rate_up = 4,
     .max_rate_down = 4,

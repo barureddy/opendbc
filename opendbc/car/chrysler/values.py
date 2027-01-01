@@ -117,7 +117,7 @@ class CarControllerParams:
       self.STEER_STEP = 1  # 100 Hz
       self.STEER_DELTA_UP = 4
       self.STEER_DELTA_DOWN = 4
-      self.STEER_MAX = 290  # TODO: Testing higher CUSW max torque (was 270; 270 held 5.35s with 0 LKAS faults); EPS DTCs U148D-85 (range) vs U148D-27 (rate) diagnose ceiling
+      self.STEER_MAX = 310  # TODO: Testing higher CUSW max torque (was 290; 290 held >13.5s with 0 LKAS faults); EPS DTCs U148D-85 (range) vs U148D-27 (rate) diagnose ceiling
     else:
       self.STEER_DELTA_UP = 3
       self.STEER_DELTA_DOWN = 3
